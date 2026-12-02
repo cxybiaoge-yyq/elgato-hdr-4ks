@@ -2,9 +2,11 @@
 
 在 Mac 上用 **Elgato Game Capture 4K S** 采集并显示 **HDR** 画面，包括官方规格里没有的 **4K 30 HDR（8 位）**。
 
+**典型用法：PS5 玩《GTA 6》，用 MacBook Pro 当屏幕。** 《GTA 6》在主机上是 30 帧，正好对上这里的 4K 30 HDR 档位。工具对游戏本身没有做任何特殊处理，其他 PS5 游戏同样适用。
+
 本仓库是开源项目 [talkaboutdesign/elgato-hdr](https://github.com/talkaboutdesign/elgato-hdr) 的分叉。原版只支持 4K X，这里把它改成支持 4K S。应用的界面和主体功能都是原作者的工作，原版说明见 [`README.upstream.md`](README.upstream.md)。
 
-> **English summary.** A fork of [elgato-hdr](https://github.com/talkaboutdesign/elgato-hdr) that adds Elgato 4K S (0fd9:00af) support on macOS: 10-bit HDR at up to 1080p60, plus an experimental 8-bit "4K 30 HDR" mode made by capturing the card's NV12 4K format with its HDR tone mapping switched off. Tone-mapping protocol details were learned from [elgato4k-linux](https://github.com/13bm/elgato4k-linux). Not affiliated with Elgato or Corsair. See [`NOTICE.md`](NOTICE.md).
+> **English summary.** A fork of [elgato-hdr](https://github.com/talkaboutdesign/elgato-hdr) that adds Elgato 4K S (0fd9:00af) support on macOS: 10-bit HDR at up to 1080p60, plus an experimental 8-bit "4K 30 HDR" mode made by capturing the card's NV12 4K format with its HDR tone mapping switched off. Tone-mapping protocol details were learned from [elgato4k-linux](https://github.com/13bm/elgato4k-linux). Not affiliated with Elgato or Corsair. See [`NOTICE.md`](NOTICE.md). Typical use: a PS5 running GTA 6 (30 fps on consoles) shown in 4K HDR on a MacBook Pro; nothing in the tool is game-specific.
 
 **4K X 用户请用原版**，本分叉不兼容 4K X。
 
