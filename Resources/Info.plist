@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>Elgato HDR</string>
+	<string>Elgato HDR 4KS</string>
 	<key>CFBundleExecutable</key>
 	<string>ElgatoHDR</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.max.elgato-hdr</string>
 	<key>CFBundleName</key>
-	<string>Elgato HDR</string>
+	<string>Elgato HDR 4KS</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

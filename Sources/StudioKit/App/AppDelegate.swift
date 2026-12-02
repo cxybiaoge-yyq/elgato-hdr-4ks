@@ -162,6 +162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if recorder != nil { stopRecording() }
         session?.stop(); session = nil
         let mode = modes[modeIndex]
+        // 8-bit modes are always SDR; 10-bit modes go back to the colour setting the user chose (kept in UserDefaults).
+        let wantedColor: ColorMode = mode.sdr ? .sdr : (ColorMode(rawValue: UserDefaults.standard.string(forKey: "color") ?? "pq") ?? .pq)
+        if colorMode != wantedColor { colorMode = wantedColor; renderer?.colorMode = wantedColor; refreshChecks() }
         setConnection(.connecting)
         let wantDemo = demoRequested
         DispatchQueue.global().async { [weak self] in
@@ -206,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 }
             }
             guard let renderer = self.renderer else { DispatchQueue.main.async { self.setConnection(.noSignal("Metal is unavailable")) }; close(fd); return }
-            let cmd = "START 7 \(mode.frame) \(mode.fps) SHM\n"
+            let cmd = "START \(mode.format) \(mode.frame) \(mode.fps) SHM\(mode.rawHDR ? " TM0" : "")\n"
             if let demo = demo { demo.start() } else { _ = cmd.withCString { write(fd, $0, strlen($0)) } }
             renderer.resetPacing()
             let s = Session(fd: fd, renderer: renderer, shm: shm)

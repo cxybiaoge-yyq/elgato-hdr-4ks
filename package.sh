@@ -8,5 +8,5 @@ mkdir -p dist/releases
 OUT="dist/releases/ElgatoHDR-${VERSION}.zip"
 rm -f "$OUT"
 # ditto preserves the bundle structure, symlinks, and code signature.
-ditto -c -k --sequesterRsrc --keepParent "dist/Elgato HDR.app" "$OUT"
+ditto -c -k --sequesterRsrc --keepParent "dist/Elgato HDR 4KS.app" "$OUT"
 echo "packaged $OUT ($(du -h "$OUT" | cut -f1))"

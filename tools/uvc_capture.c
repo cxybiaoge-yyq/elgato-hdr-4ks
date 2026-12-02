@@ -1,4 +1,4 @@
-// Direct UVC capture for Elgato 4K X (bypasses AppleUSBVideo to reach the hidden P010 format).
+// 4K S port (P010 = format 5; frame 1 = 1080p, frame 2 = 720p). Original: Direct UVC capture for Elgato 4K X (bypasses AppleUSBVideo to reach the hidden P010 format).
 // Needs root: libusb re-enumerates the device with capture flag to detach the kernel driver.
 //
 //   uvc_capture [--format 7] [--frame 5] [--fps 30] [--count N] [--out PATH|-] [--dump-prefix P]
@@ -22,10 +22,10 @@
 #include <poll.h>
 
 #define VID 0x0fd9
-#define PID 0x009b
+#define PID 0x00af   // Elgato 4K S (4K X was 0x009b)
 #define VS_IFACE 1
 #define VC_IFACE 0
-#define EP_IN 0x82
+#define EP_IN 0x83    // 4K S: bulk IN video endpoint (4K X was 0x82; on the 4K S 0x82 is the VC interrupt EP)
 #define NUM_XFERS 16
 
 static volatile int running = 1;
@@ -66,7 +66,8 @@ static int lookup_frame(libusb_device *dev, int fmt, int frm, FrameInfo *out){
 }
 
 // UVC 1.0 probe/commit control is 26 bytes.
-#define PROBE_LEN 26
+#define PROBE_MAX 48
+static int PROBE_LEN = 26;   // 4K S reports UVC 1.1 (34-byte probe); queried with GET_LEN at session start
 static int vs_ctrl(libusb_device_handle *h, int set, int selector, uint8_t *buf, int len){
     // set: 1 = SET_CUR(0x01), 0 = GET_CUR(0x81)
     return libusb_control_transfer(h, set?0x21:0xA1, set?0x01:0x81, selector<<8, VS_IFACE, buf, len, 1000);
@@ -80,6 +81,9 @@ static void print_probe(const char *tag,const uint8_t *b){
 static int out_fd = 1;
 static FrameInfo fi;
 static uint32_t frame_size, max_payload;
+// 8-bit NV12 modes (4K30, 1440p60 on the 4K S) are widened to P010 in place before delivery, so the client only ever
+// sees P010: every byte v becomes the 16-bit sample v<<8 (10-bit code v*4, so 16..235 maps to 64..940).
+static int widen_nv12 = 0; static uint32_t out_size = 0;
 static uint8_t *frame_buf; static uint32_t frame_fill = 0; static int cur_fid = -1;
 static uint32_t seq = 0, frames_ok = 0, frames_bad = 0, want_count = 0;
 static const char *dump_prefix = NULL;
@@ -112,16 +116,17 @@ static void emit_frame(void){
         xfer_sum=0; xfer_max=0; gap_sum=0; xfer_n=0; t_report=t;
     }
     if(au_enabled) audio_flush();
+    if(widen_nv12){ uint16_t *o=(uint16_t*)frame_buf; for(int64_t i=(int64_t)frame_size-1;i>=0;i--) o[i]=(uint16_t)frame_buf[i]<<8; }
     if(dump_prefix){
         char name[512]; snprintf(name,sizeof name,"%s.frame%04u.bin",dump_prefix,seq);
-        int fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0){write_all(fd,frame_buf,frame_fill); close(fd);}
+        int fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0){write_all(fd,frame_buf,out_size); close(fd);}
     } else {
-        uint8_t hdr[32]={0}; memcpy(hdr,use_shm?"UVCS":"UVCF",4); put32(hdr+4,fi.w); put32(hdr+8,fi.h); memcpy(hdr+12,fi.fourcc,4); put32(hdr+16,frame_size);
+        uint8_t hdr[32]={0}; memcpy(hdr,use_shm?"UVCS":"UVCF",4); put32(hdr+4,fi.w); put32(hdr+8,fi.h); memcpy(hdr+12,"P010",4); put32(hdr+16,out_size);
         memcpy(hdr+20,&t,8); put32(hdr+28,seq);
         if(use_shm){
             if(write_all(out_fd,hdr,32)){ fprintf(stderr,"output closed\n"); running=0; }
             frame_buf = shm_slot(seq+1);   // next frame lands in the next slot; client reads slot seq%3
-        } else if(write_all(out_fd,hdr,32)||write_all(out_fd,frame_buf,frame_fill)){ fprintf(stderr,"output closed\n"); running=0; }
+        } else if(write_all(out_fd,hdr,32)||write_all(out_fd,frame_buf,out_size)){ fprintf(stderr,"output closed\n"); running=0; }
     }
     seq++;
     if(want_count && frames_ok>=want_count) running=0;
@@ -150,7 +155,7 @@ static uint8_t *shm_slot(uint32_t n){ return shm_base + (size_t)(n%SHM_SLOTS)*SH
 
 // ---- Audio (UAC1: iso IN EP 0x83, 48 kHz stereo 16-bit) ----
 #define AU_IFACE 3
-#define AU_EP 0x83
+#define AU_EP 0x81    // 4K S: iso IN audio endpoint (4K X was 0x83)
 #define AU_PKT 208
 #define AU_PKTS_PER_XFER 8
 #define NUM_AU_XFERS 16
@@ -240,15 +245,30 @@ static void LIBUSB_CALL xfer_cb(struct libusb_transfer *t){
 }
 
 
+// Elgato 4K S: turn the card's internal HDR->SDR tone mapping off so P010 carries the source's PQ signal untouched.
+// One HID SET_REPORT on interface 7 (06 06 06 55 02 0a 00); the card forgets it on every power cycle, so send it per session.
+// Protocol documented by the elgato4k-linux project. Set EHDR_KEEP_TONEMAP=1 to skip.
+static int tm_req = -1;   // per-session request from the app: 0 = tone mapping off, 1 = on, -1 = decide by format
+static void tonemap_set(libusb_device_handle *h, int on){
+    if(tm_req==0||tm_req==1) on = tm_req;
+    { const char *o=getenv("EHDR_TONEMAP"); if(o && (o[0]=='0'||o[0]=='1')) on = o[0]=='1'; }   // test override: force tone mapping off (0) or on (1)
+    if(getenv("EHDR_KEEP_TONEMAP")) { fprintf(stderr,"tone mapping left as is (EHDR_KEEP_TONEMAP)\n"); return; }
+    uint8_t p[255]={0}; p[0]=0x06; p[1]=0x06; p[2]=0x06; p[3]=0x55; p[4]=0x02; p[5]=0x0a; p[6]=on?0x01:0x00;
+    int r=libusb_control_transfer(h,0x21,0x09,0x0206,7,p,sizeof p,1000);
+    fprintf(stderr,"4K S tone mapping %s: %s\n",on?"on (8-bit SDR mode)":"off (10-bit HDR mode)",r<0?libusb_error_name(r):"sent");
+    usleep(250000);
+}
+
 // Run one capture session: open device, detach, probe/commit, stream to out_fd until output closes or running=0.
 static int run_session(int fmt, int frm, double fps, int nofps, int want_audio){
     struct libusb_transfer *au_xf[NUM_AU_XFERS]={0};
     libusb_context *ctx; if(libusb_init(&ctx)){fprintf(stderr,"libusb_init failed\n");return 1;}
     libusb_device_handle *h=libusb_open_device_with_vid_pid(ctx,VID,PID);
-    if(!h){fprintf(stderr,"Elgato 4K X not found / open failed\n");libusb_exit(ctx);return 1;}
+    if(!h){fprintf(stderr,"Elgato 4K S (0fd9:00af) not found / open failed\n");libusb_exit(ctx);return 1;}
     libusb_device *dev=libusb_get_device(h);
     if(lookup_frame(dev,fmt,frm,&fi)){fprintf(stderr,"format %d frame %d not in descriptors\n",fmt,frm);libusb_close(h);libusb_exit(ctx);return 1;}
     fprintf(stderr,"Selected format %d (%s) frame %d: %dx%d\n",fmt,fi.fourcc,frm,fi.w,fi.h);
+    tonemap_set(h, strcmp(fi.fourcc,"P010")!=0);
     int r, rc=1;
     for(int iface=0; iface<=1; iface++){
         if(libusb_kernel_driver_active(h,iface)==1){
@@ -261,7 +281,10 @@ static int run_session(int fmt, int frm, double fps, int nofps, int want_audio){
     r=libusb_claim_interface(h,VS_IFACE); fprintf(stderr,"claim VS iface: %s\n",r?libusb_error_name(r):"ok");
     if(r){ fprintf(stderr,"claim failed: %s\n",libusb_error_name(r)); goto out_close; }
     {
-    uint8_t pb[PROBE_LEN]={0};
+    uint8_t pb[PROBE_MAX]={0};
+    { uint8_t lb[2]={0}; int lr=libusb_control_transfer(h,0xA1,0x85,1<<8,VS_IFACE,lb,2,1000); int L=le16(lb);
+      if(lr==2 && (L==26||L==34||L==48)) PROBE_LEN=L;
+      fprintf(stderr,"probe control length: GET_LEN r=%d value=%d -> using %d\n",lr,L,PROBE_LEN); }
     uint32_t interval = (uint32_t)(10000000.0/fps + 0.5);
     if(fi.n_intervals){ // device requires an exact match against its descriptor table
         uint32_t best=fi.intervals[0]; double bd=1e18;
@@ -293,8 +316,12 @@ static int run_session(int fmt, int frm, double fps, int nofps, int want_audio){
         uint32_t expect = (uint32_t)fi.w*fi.h*3;
         if(!strcmp(fi.fourcc,"P010") && frame_size!=expect) fprintf(stderr,"note: maxFrameSize %u != w*h*3 %u\n",frame_size,expect);
         if(!strcmp(fi.fourcc,"P010")) frame_size=expect;
+        widen_nv12 = !strcmp(fi.fourcc,"NV12");
+        if(widen_nv12) frame_size=(uint32_t)fi.w*fi.h*3/2;
+        if(strcmp(fi.fourcc,"P010") && !widen_nv12){ fprintf(stderr,"format %s is not supported (only P010 and NV12)\n",fi.fourcc); goto out_release; }
+        out_size = widen_nv12 ? frame_size*2 : frame_size;
         if(frame_size==0||max_payload==0){ fprintf(stderr,"bad probe values\n"); continue; }
-        if(use_shm && shm_base && frame_size<=SHM_SLOT_BYTES){ frame_buf=shm_slot(0); } else { use_shm=0; static uint8_t *own=NULL; own=realloc(own,frame_size); frame_buf=own; }
+        if(use_shm && shm_base && out_size<=SHM_SLOT_BYTES){ frame_buf=shm_slot(0); } else { use_shm=0; static uint8_t *own=NULL; own=realloc(own,out_size); frame_buf=own; }
         frame_fill=0; cur_fid=-1; seq=0; frames_ok=0; frames_bad=0; video_bytes_seen=0;
         t_first=0; t_prev_eof=0; t_report=0; xfer_sum=0; xfer_max=0; gap_sum=0; xfer_n=0;
 
@@ -322,7 +349,7 @@ static int run_session(int fmt, int frm, double fps, int nofps, int want_audio){
     for(int k=0;k<20;k++){ struct timeval tv={0,50000}; libusb_handle_events_timeout_completed(ctx,&tv,NULL); }
     for(int i=0;i<NUM_XFERS;i++){ free(xf[i]->buffer); libusb_free_transfer(xf[i]); }
     // Bulk UVC devices are told to stop streaming with CLEAR_FEATURE(HALT) on the streaming endpoint (what Windows does).
-    r=libusb_clear_halt(h,EP_IN); fprintf(stderr,"clear halt EP 0x82 (stop streaming): %s\n",r?libusb_error_name(r):"ok");
+    r=libusb_clear_halt(h,EP_IN); fprintf(stderr,"clear halt video EP (stop streaming): %s\n",r?libusb_error_name(r):"ok");
     libusb_set_interface_alt_setting(h,VS_IFACE,0);
     double dt=(now_ns()-t_start)/1e9; fprintf(stderr,"done: %u good frames in %.2fs (%.2f fps)\n",frames_ok,dt,dt>0?frames_ok/dt:0);
     rc=0;
@@ -354,9 +381,10 @@ static int serve(const char *path, int idle_secs){
         int c=accept(s,NULL,NULL); if(c<0) continue;
         char line[128]={0}; int n=0;
         while(n<(int)sizeof(line)-1){ ssize_t r=read(c,line+n,1); if(r<=0||line[n]=='\n') break; n++; }
-        int fmt=7,frm=5; double fps=30; char flag[16]={0};
-        if(sscanf(line,"START %d %d %lf %15s",&fmt,&frm,&fps,flag)<2){ fprintf(stderr,"bad command: %s\n",line); close(c); continue; }
+        int fmt=5,frm=1; double fps=60; char flag[16]={0}, tm[16]={0};
+        if(sscanf(line,"START %d %d %lf %15s %15s",&fmt,&frm,&fps,flag,tm)<2){ fprintf(stderr,"bad command: %s\n",line); close(c); continue; }
         use_shm = (!strcmp(flag,"SHM") && shm_base!=NULL);
+        tm_req = !strcmp(tm,"TM0") ? 0 : !strcmp(tm,"TM1") ? 1 : -1;   // "4K 30 HDR 8-bit": NV12 with the card's tone mapping off
         fprintf(stderr,"client: fmt=%d frm=%d fps=%g shm=%d\n",fmt,frm,fps,use_shm);
         { int sz=8*1024*1024; setsockopt(c,SOL_SOCKET,SO_SNDBUF,&sz,sizeof sz); }
         out_fd=c; running=1; want_count=0; dump_prefix=NULL;
@@ -367,7 +395,7 @@ static int serve(const char *path, int idle_secs){
 }
 
 int main(int argc,char **argv){
-    int fmt=7, frm=5; double fps=30.0; const char *out_path="-"; int nofps=0; const char *serve_path=NULL; int idle=15; int audio_flag=0;
+    int fmt=5, frm=1; double fps=60.0; const char *out_path="-"; int nofps=0; const char *serve_path=NULL; int idle=15; int audio_flag=0;
     for(int i=1;i<argc;i++){
         if(!strcmp(argv[i],"--format")) fmt=atoi(argv[++i]);
         else if(!strcmp(argv[i],"--frame")) frm=atoi(argv[++i]);

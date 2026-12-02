@@ -32,11 +32,11 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     static func cameras() -> [AVCaptureDevice] {
         AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera],
                                          mediaType: .video, position: .unspecified).devices
-            .filter { !$0.localizedName.localizedCaseInsensitiveContains("Elgato 4K X") && !$0.localizedName.localizedCaseInsensitiveContains("Game Capture") }
+            .filter { !$0.localizedName.localizedCaseInsensitiveContains("Elgato 4K") && !$0.localizedName.localizedCaseInsensitiveContains("Game Capture") }
     }
     static func microphones() -> [AVCaptureDevice] {
         AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
-            .filter { !$0.localizedName.localizedCaseInsensitiveContains("Elgato 4K X") && !$0.localizedName.localizedCaseInsensitiveContains("Game Capture") }
+            .filter { !$0.localizedName.localizedCaseInsensitiveContains("Elgato 4K") && !$0.localizedName.localizedCaseInsensitiveContains("Game Capture") }
     }
 
     override init() {

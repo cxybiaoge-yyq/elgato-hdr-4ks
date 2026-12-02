@@ -99,7 +99,11 @@ final class Recorder {
         queue.async { [self] in
             guard !finished, writer.status == .writing else { return }
             // Snap arrival time to the nominal frame grid: removes USB arrival jitter, keeps holes for dropped frames.
-            let index = Int64((t * fps).rounded())
+            // 4K S fork: plain rounding threw frames away in bursts whenever the arrival phase sat near the half-frame boundary
+            // (two arrivals rounded to one slot = "dup" + "gap"). Prefer the next slot while the arrival is within 0.75 frame of it.
+            let ideal = t * fps
+            var index = Int64(ideal.rounded())
+            if lastIndex >= 0 && abs(ideal - Double(lastIndex + 1)) < 0.75 { index = lastIndex + 1 }
             if index <= lastIndex { dupFrames += 1; return }
             if lastIndex >= 0 && index > lastIndex + 1 { gapFrames += Int(index - lastIndex - 1) }
             guard video.isReadyForMoreMediaData else { droppedVideo += 1; return }

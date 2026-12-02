@@ -3,7 +3,7 @@ import AVFoundation
 import Observation
 
 /// User-visible app name; every UI string goes through it so a rename is one line.
-enum AppInfo { static let name = "Elgato HDR" }
+enum AppInfo { static let name = "Elgato HDR 4KS" }
 
 struct DeviceInfo: Identifiable, Equatable, Hashable { let id: String; let name: String }
 
